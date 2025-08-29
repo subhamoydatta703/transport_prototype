@@ -1,0 +1,442 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Real-Time Bus Tracker</title>
+
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+
+    <!-- LeafletJS for Mapping -->
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+
+    <!-- React -->
+    <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+
+    <!-- Babel to transpile JSX -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+    <style>
+        /* Ensure the map container has a defined height */
+        #map { height: 100vh; }
+        body { overflow: hidden; }
+        /* Custom Leaflet icon styles */
+        .bus-icon {
+            transition: transform 0.3s ease-out;
+        }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useRef, useMemo } = React;
+
+        // --- MOCK DATA (Simulating a backend API) ---
+        const mockData = {
+            routes: [
+                {
+                    id: 'route-1',
+                    name: 'Route 5B: Downtown Express',
+                    color: '#4A90E2',
+                    stops: [
+                        { id: 'stop-a', name: 'Central Station', coords: [22.675, 88.39] },
+                        { id: 'stop-b', name: 'City Hall', coords: [22.67, 88.40] },
+                        { id: 'stop-c', name: 'Museum Plaza', coords: [22.665, 88.41] },
+                        { id: 'stop-d', name: 'University Campus', coords: [22.66, 88.42] },
+                    ],
+                    // A detailed path for the bus to follow on the map
+                    path: [[22.676, 88.389], [22.675, 88.39], [22.673, 88.395], [22.67, 88.40], [22.668, 88.405], [22.665, 88.41], [22.663, 88.415], [22.66, 88.42], [22.658, 88.421]]
+                },
+                {
+                    id: 'route-2',
+                    name: 'Route 12A: Crosstown Connector',
+                    color: '#D0021B',
+                    stops: [
+                        { id: 'stop-e', name: 'North Mall', coords: [22.68, 88.385] },
+                        { id: 'stop-f', name: 'General Hospital', coords: [22.67, 88.388] },
+                        { id: 'stop-g', name: 'Riverfront Park', coords: [22.66, 88.391] },
+                        { id: 'stop-a', name: 'Central Station', coords: [22.675, 88.39] },
+                    ],
+                    path: [[22.68, 88.385],[22.675, 88.386],[22.67, 88.388],[22.665, 88.389],[22.66, 88.391],[22.667, 88.3905], [22.675, 88.39]]
+                }
+            ],
+            buses: [
+                { id: 'bus-101', routeId: 'route-1', pathIndex: 0, speed: 40 }, // Speed in km/h
+                { id: 'bus-102', routeId: 'route-1', pathIndex: 4, speed: 45 },
+                { id: 'bus-201', routeId: 'route-2', pathIndex: 1, speed: 35 },
+            ]
+        };
+
+        // --- HELPER FUNCTIONS ---
+
+        // Haversine formula to calculate distance between two lat-lng points
+        function getDistance(coords1, coords2) {
+            const R = 6371; // Radius of the Earth in km
+            const dLat = (coords2[0] - coords1[0]) * Math.PI / 180;
+            const dLon = (coords2[1] - coords1[1]) * Math.PI / 180;
+            const a =
+                0.5 - Math.cos(dLat) / 2 +
+                Math.cos(coords1[0] * Math.PI / 180) * Math.cos(coords2[0] * Math.PI / 180) *
+                (1 - Math.cos(dLon)) / 2;
+            return R * 2 * Math.asin(Math.sqrt(a));
+        }
+
+        // --- REACT COMPONENTS ---
+
+        const BusIconSVG = ({ color, rotation }) => `
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="32" height="32" style="transform: rotate(${rotation}deg);">
+                <path d="M18.92 6.01C18.72 5.42 18.16 5 17.5 5h-11C5.84 5 5.28 5.42 5.08 6.01L3 12v8c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-1h12v1c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-8l-2.08-5.99zM6.5 16c-.83 0-1.5-.67-1.5-1.5S5.67 13 6.5 13s1.5.67 1.5 1.5S7.33 16 6.5 16zm11 0c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zM5 11l1.5-4.5h11L19 11H5z" fill="${color}"/>
+            </svg>
+        `;
+
+        function MapComponent({ selectedRoute, buses, destinationStop }) {
+            const mapRef = useRef(null);
+            const routeLayersRef = useRef({}); // To store route lines and markers
+            const busMarkersRef = useRef({}); // To store bus markers
+            const destinationMarkerRef = useRef(null); // To store destination marker
+
+            // Initialize map
+            useEffect(() => {
+                if (!mapRef.current) {
+                    const map = L.map('map').setView([22.67, 88.4], 13);
+                    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+                        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+                    }).addTo(map);
+                    mapRef.current = map;
+                }
+            }, []);
+
+            // Draw/update selected route
+            useEffect(() => {
+                const map = mapRef.current;
+                if (!map || !selectedRoute) return;
+
+                // Clear all previous route layers
+                Object.values(routeLayersRef.current).forEach(layerGroup => map.removeLayer(layerGroup));
+                routeLayersRef.current = {};
+
+                // Create a new layer group for the selected route
+                const routeLayerGroup = L.layerGroup();
+                
+                // Draw route path
+                const polyline = L.polyline(selectedRoute.path, { color: selectedRoute.color, weight: 5 });
+                routeLayerGroup.addLayer(polyline);
+
+                // Draw stops
+                selectedRoute.stops.forEach(stop => {
+                    const marker = L.circleMarker(stop.coords, {
+                        radius: 8,
+                        color: selectedRoute.color,
+                        fillColor: '#fff',
+                        fillOpacity: 1,
+                        weight: 3
+                    }).bindPopup(`<b>${stop.name}</b>`);
+                    routeLayerGroup.addLayer(marker);
+                });
+
+                routeLayerGroup.addTo(map);
+                routeLayersRef.current[selectedRoute.id] = routeLayerGroup;
+
+                // Fit map to route bounds
+                if (polyline.getBounds().isValid()) {
+                    map.fitBounds(polyline.getBounds(), { padding: [50, 50] });
+                }
+
+            }, [selectedRoute]);
+            
+             // Update bus markers
+            useEffect(() => {
+                const map = mapRef.current;
+                if (!map) return;
+
+                const displayedBusIds = new Set();
+
+                buses.forEach(bus => {
+                    if (bus.routeId === selectedRoute?.id) {
+                        displayedBusIds.add(bus.id);
+                        const { id, coords, color, rotation } = bus;
+
+                        const icon = L.divIcon({
+                            html: BusIconSVG({ color, rotation }),
+                            className: 'bus-icon',
+                            iconSize: [32, 32],
+                            iconAnchor: [16, 16],
+                        });
+
+                        if (busMarkersRef.current[id]) {
+                            // Update existing marker
+                            busMarkersRef.current[id].setLatLng(coords);
+                            busMarkersRef.current[id].setIcon(icon);
+                        } else {
+                            // Create new marker
+                            const marker = L.marker(coords, { icon: icon }).addTo(map);
+                            marker.bindPopup(`<b>Bus #${id.split('-')[1]}</b>`);
+                            busMarkersRef.current[id] = marker;
+                        }
+                    }
+                });
+
+                 // Clean up markers for buses that are no longer on the selected route
+                Object.keys(busMarkersRef.current).forEach(busId => {
+                    if (!displayedBusIds.has(busId)) {
+                        map.removeLayer(busMarkersRef.current[busId]);
+                        delete busMarkersRef.current[busId];
+                    }
+                });
+
+            }, [buses, selectedRoute]);
+
+            // Update destination marker
+            useEffect(() => {
+                const map = mapRef.current;
+                if(!map) return;
+
+                // Remove previous destination marker
+                if (destinationMarkerRef.current) {
+                    map.removeLayer(destinationMarkerRef.current);
+                    destinationMarkerRef.current = null;
+                }
+
+                if (destinationStop) {
+                    const destinationIcon = L.divIcon({
+                        html: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" class="w-10 h-10 text-green-500">
+                                  <path fill-rule="evenodd" d="M11.54 22.351l.07.04.028.016a.76.76 0 00.723 0l.028-.015.071-.041a16.975 16.975 0 005.16-4.242 12.082 12.082 0 003.06-7.09V6.577a.75.75 0 00-1.22-.572l-1.956 2.363a.75.75 0 00.23 1.118l2.576.97c.246.093.386.341.386.611v1.446c0 3.318-1.578 6.4-4.257 8.653C14.734 21.042 12.44 21.75 12 21.75c-.44 0-2.734-.708-4.99-2.653-2.678-2.253-4.257-5.335-4.257-8.653v-1.446c0-.27.14-.518.386-.61l2.576-.97a.75.75 0 00.23-1.118l-1.956-2.363A.75.75 0 001.5 6.577v4.728c0 2.664 1.03 5.178 3.06 7.09 2.14 2.04 4.143 3.51 5.16 4.242z" clip-rule="evenodd" />
+                                  <path fill-rule="evenodd" d="M12 6a3.75 3.75 0 100 7.5 3.75 3.75 0 000-7.5zM8.25 9.75a3.75 3.75 0 117.5 0 3.75 3.75 0 01-7.5 0z" clip-rule="evenodd" />
+                               </svg>`,
+                        className: '',
+                        iconSize: [40, 40],
+                        iconAnchor: [20, 40],
+                    });
+                    destinationMarkerRef.current = L.marker(destinationStop.coords, { icon: destinationIcon })
+                        .addTo(map)
+                        .bindPopup(`<b>Your Destination: ${destinationStop.name}</b>`)
+                        .openPopup();
+                    map.panTo(destinationStop.coords);
+                }
+            }, [destinationStop]);
+
+
+            return <div id="map" className="h-full w-full"></div>;
+        }
+
+        function Sidebar({ routes, buses, selectedRouteId, onSelectRoute, etas, allStops, onDestinationChange, suggestedRoutes, destinationStopId }) {
+            const selectedRoute = routes.find(r => r.id === selectedRouteId);
+            const busesOnRoute = buses.filter(b => b.routeId === selectedRouteId);
+
+            return (
+                <div className="absolute top-0 left-0 h-full w-full md:w-96 bg-gray-900 bg-opacity-80 backdrop-blur-sm text-white p-4 z-[1000] flex flex-col overflow-y-auto shadow-2xl">
+                    <h1 className="text-3xl font-bold mb-4 text-cyan-400">Bus Tracker</h1>
+
+                    {/* NEW: Destination Finder */}
+                    <div className="mb-6 bg-gray-800 p-4 rounded-lg">
+                        <h2 className="text-xl font-semibold mb-3 text-gray-300">Find a Bus</h2>
+                        <select
+                          onChange={(e) => onDestinationChange(e.target.value)}
+                          className="w-full p-2 rounded-md bg-gray-700 text-white border-2 border-gray-600 focus:outline-none focus:border-cyan-500 transition"
+                          value={destinationStopId || ""}
+                        >
+                            <option value="" disabled>Select your destination...</option>
+                            {allStops.map(stop => (
+                                <option key={stop.id} value={stop.id}>{stop.name}</option>
+                            ))}
+                        </select>
+                        {suggestedRoutes.length > 0 && (
+                          <div className="mt-4">
+                            <h3 className="font-semibold text-gray-300 mb-2">Suggestions:</h3>
+                            <div className="space-y-2">
+                              {suggestedRoutes.map(route => (
+                                <button key={route.id} onClick={() => onSelectRoute(route.id)} className="w-full text-left p-3 rounded-lg transition-all duration-200 bg-gray-700 hover:bg-gray-600 flex items-center">
+                                  <div className="w-2 h-8 rounded-full mr-3" style={{ backgroundColor: route.color }}></div>
+                                  <span className="font-medium">{route.name}</span>
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                    </div>
+                    
+                    <div className="border-t border-gray-700 my-2"></div>
+
+                    {selectedRouteId ? (
+                        <div className="flex-grow">
+                            <h2 className="text-xl font-semibold mb-3 text-gray-300">Live Status: <span className="text-white">{selectedRoute.name}</span></h2>
+                            {busesOnRoute.length > 0 ? (
+                                <div className="space-y-4">
+                                    {busesOnRoute.map(bus => (
+                                        <div key={bus.id} className="bg-gray-800 p-4 rounded-lg border-l-4" style={{borderColor: bus.color}}>
+                                            <h3 className="text-lg font-bold">Bus #{bus.id.split('-')[1]}</h3>
+                                            <div className="mt-2 space-y-2 text-sm">
+                                                <p className="font-semibold text-gray-300">Arrival Times:</p>
+                                                <ul className="list-disc list-inside pl-2 text-gray-400">
+                                                    {etas[bus.id] && etas[bus.id].map(eta => (
+                                                        <li key={eta.stopId}>
+                                                            <span className="font-medium text-gray-200">{eta.stopName}:</span> {eta.minutes < 1 ? '< 1 min' : `${eta.minutes} min`}
+                                                        </li>
+                                                    ))}
+                                                </ul>
+                                            </div>
+                                        </div>
+                                    ))}
+                                </div>
+                            ) : (
+                                <div className="text-center text-gray-400 mt-8">No active buses on this route.</div>
+                            )}
+                        </div>
+                    ) : (
+                         <div className="text-center text-gray-400 mt-8">Select a route to see live status.</div>
+                    )}
+                </div>
+            );
+        }
+
+        function App() {
+            const [routes] = useState(mockData.routes);
+            const [buses, setBuses] = useState(mockData.buses);
+            const [selectedRouteId, setSelectedRouteId] = useState(mockData.routes[0].id);
+            const [etas, setEtas] = useState({});
+            const [destinationStopId, setDestinationStopId] = useState(null);
+            const [suggestedRoutes, setSuggestedRoutes] = useState([]);
+            
+            const allData = useMemo(() => ({
+                routes: mockData.routes,
+                buses: mockData.buses
+            }), []);
+
+            // Memoize the list of all unique stops
+            const allStops = useMemo(() => {
+              const stopsMap = new Map();
+              routes.forEach(route => {
+                route.stops.forEach(stop => {
+                  if (!stopsMap.has(stop.id)) {
+                    stopsMap.set(stop.id, stop);
+                  }
+                });
+              });
+              return Array.from(stopsMap.values()).sort((a,b) => a.name.localeCompare(b.name));
+            }, [routes]);
+            
+            // Find suggested routes when destination changes
+            useEffect(() => {
+              if (destinationStopId) {
+                const suggestions = routes.filter(route => 
+                  route.stops.some(stop => stop.id === destinationStopId)
+                );
+                setSuggestedRoutes(suggestions);
+                // Automatically select the first suggested route
+                if (suggestions.length > 0) {
+                    setSelectedRouteId(suggestions[0].id);
+                }
+              } else {
+                setSuggestedRoutes([]);
+              }
+            }, [destinationStopId, routes]);
+
+            // Simulation of real-time bus movement
+            useEffect(() => {
+                const interval = setInterval(() => {
+                    setBuses(currentBuses => {
+                        return currentBuses.map(bus => {
+                            const route = allData.routes.find(r => r.id === bus.routeId);
+                            if (!route) return bus;
+
+                            let nextPathIndex = (bus.pathIndex + 1) % route.path.length;
+
+                            // Calculate rotation based on direction of travel
+                            const currentPoint = route.path[bus.pathIndex];
+                            const nextPoint = route.path[nextPathIndex];
+                            let angle = Math.atan2(nextPoint[0] - currentPoint[0], nextPoint[1] - currentPoint[1]) * 180 / Math.PI;
+
+                            return { ...bus, pathIndex: nextPathIndex, rotation: angle };
+                        });
+                    });
+                }, 3000); // Update every 3 seconds
+
+                return () => clearInterval(interval);
+            }, [allData]);
+            
+            // Calculate ETAs whenever bus positions change
+            useEffect(() => {
+                const newEtas = {};
+                const currentBuses = buses.map(bus => {
+                    const route = routes.find(r => r.id === bus.routeId);
+                    return { ...bus, coords: route ? route.path[bus.pathIndex] : [0,0], color: route ? route.color : '#FFFFFF' };
+                });
+
+                currentBuses.forEach(bus => {
+                    const route = routes.find(r => r.id === bus.routeId);
+                    if (!route) return;
+
+                    newEtas[bus.id] = [];
+                    let remainingDistance = 0;
+                    
+                    const busStopIndexOnPath = route.path.findIndex(p => p[0] === bus.coords[0] && p[1] === bus.coords[1]);
+
+                    // Iterate through the rest of the path to calculate distance to each stop
+                    for (let i = busStopIndexOnPath; i < route.path.length; i++) {
+                        if(i > busStopIndexOnPath) {
+                           remainingDistance += getDistance(route.path[i-1], route.path[i]);
+                        }
+                        
+                        const stop = route.stops.find(s => 
+                            s.coords[0] === route.path[i][0] && 
+                            s.coords[1] === route.path[i][1]
+                        );
+
+                        if (stop) {
+                            const minutes = Math.round( (remainingDistance / bus.speed) * 60 );
+                            newEtas[bus.id].push({
+                                stopId: stop.id,
+                                stopName: stop.name,
+                                minutes: minutes,
+                            });
+                        }
+                    }
+                });
+
+                setEtas(newEtas);
+            }, [buses, routes]);
+
+            const selectedRoute = routes.find(r => r.id === selectedRouteId);
+            const enrichedBuses = buses.map(bus => {
+                const route = routes.find(r => r.id === bus.routeId);
+                return { 
+                    ...bus, 
+                    coords: route ? route.path[bus.pathIndex] : [0, 0],
+                    color: route ? route.color : '#FFFFFF',
+                };
+            });
+            const destinationStop = destinationStopId ? allStops.find(s => s.id === destinationStopId) : null;
+
+            return (
+                <div className="relative h-screen w-screen">
+                    <Sidebar
+                        routes={routes}
+                        buses={enrichedBuses}
+                        selectedRouteId={selectedRouteId}
+                        onSelectRoute={setSelectedRouteId}
+                        etas={etas}
+                        allStops={allStops}
+                        onDestinationChange={setDestinationStopId}
+                        suggestedRoutes={suggestedRoutes}
+                        destinationStopId={destinationStopId}
+                    />
+                    <MapComponent 
+                        selectedRoute={selectedRoute} 
+                        buses={enrichedBuses}
+                        destinationStop={destinationStop}
+                    />
+                </div>
+            );
+        }
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+
+    </script>
+</body>
+</html>
+
